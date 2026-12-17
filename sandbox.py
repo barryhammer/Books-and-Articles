@@ -24,6 +24,8 @@ def install_and_import(package_name: str, import_name: str | None = None):
 # Install LangGraph if needed before importing from it.
 install_and_import("langgraph")
 from langgraph.graph import StateGraph
+
+# Start of code that uses LangGraph to define a simple state graph.
 class AgentState(TypedDict):
     message: str
 
