@@ -1,0 +1,24 @@
+# --- Example A: DANGEROUS anti-pattern (DO NOT USE) ---
+# Uses pull_request_target (which has access to repo secrets) while checking out and executing fork code.
+on: pull_request_target
+jobs:
+  broken-review:
+    runs-on: ubuntu-latest
+    steps:
+      # Checks out the untrusted fork commit using a pinned SHA.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      # Executes untrusted scripts from the fork with full access to OPENAI_API_KEY.
+      - run: npm ci
+      - run: node scripts/review.mjs
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
+# --- Example B: SAFE shell-injection prevention ---
+# Passes untrusted GitHub fields as environment variables so they are never parsed as bash syntax.
+- name: Run PR review
+  env:
+    PR_TITLE: ${{ github.event.pull_request.title }}
+    PR_BRANCH: ${{ github.head_ref }}
+  run: node scripts/ci-pr-review.mjs

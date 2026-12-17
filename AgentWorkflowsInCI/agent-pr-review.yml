@@ -1,0 +1,81 @@
+# Names the workflow as it will appear in the GitHub Actions UI.
+name: Advisory Agent PR Review
+
+# Triggers this workflow whenever a pull request is opened, updated with new commits, or reopened.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# Denies all default GITHUB_TOKEN permissions at the workflow level for least-privilege security.
+permissions: {}
+
+# Groups runs by PR number and cancels older in-flight reviews when a new commit is pushed.
+concurrency:
+  group: agent-pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Defines the single review job running on an Ubuntu virtual machine with a 5-minute timeout.
+  review:
+    name: Advisory Diff Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    # Conditional guard: runs only on same-repository PRs (blocks external forks),
+    # skips automated bot runs to prevent loops, and ignores unfinished draft PRs.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'github-actions[bot]' &&
+      github.event.pull_request.draft == false
+
+    # Grants only the minimal permissions this job needs: read repo code and write PR comments.
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      # Checks out the PR code using a pinned 40-character SHA instead of a mutable tag,
+      # with full git history for diffing and persist-credentials disabled to keep tokens out of .git/config.
+      - name: Checkout PR head (read-only)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Installs Node.js 22 using a pinned commit SHA so the runtime environment is reproducible.
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      # Passes the base and head commit SHAs safely via env variables to avoid shell injection.
+      # Generates a three-dot git diff excluding lockfiles, minified assets, snapshots, and dist/ output.
+      - name: Export filtered PR diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --unified=3 --no-color "$BASE_SHA"..."$HEAD_SHA" -- \
+            . \
+            ':(exclude)package-lock.json' \
+            ':(exclude)pnpm-lock.yaml' \
+            ':(exclude)yarn.lock' \
+            ':(exclude)*.lock' \
+            ':(exclude)*.min.js' \
+            ':(exclude)*.min.css' \
+            ':(exclude)*.snap' \
+            ':(exclude)dist/*' > /tmp/pr.diff
+
+      # Passes all secrets, metadata, and diff limits through env variables (never inline shell syntax),
+      # then executes the hardened Node.js review script.
+      - name: Run hardened review harness
+        env:
+          OPENAI_API_KEY: ${{ secrets.CI_OPENAI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          DIFF_PATH: /tmp/pr.diff
+          MAX_DIFF_BYTES: "24000"
+          MODEL_NAME: gpt-4.1-mini
+        run: node scripts/ci-pr-review.mjs
